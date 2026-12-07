@@ -1,7 +1,11 @@
 # Automatisation Intelligente de Factures & Reçus (`Streamlit` + `n8n` + `Groq` + `OpenRouter`)
 
-> **Projet d'automatisation avec IA Générative** — Module Automatisation  
+> **Projet d'automatisation avec IA Générative** — Module Automatisation (Groupe 12)  
 > Chaîne complète : **Déclencheur (Dashboard Streamlit → Webhook n8n)** → **Traitement déterministe** → **IA Générative (Groq + Fallback OpenRouter x2)** → **Validation métier & HITL** → **Intégration externe (Google Sheets)** → **Résultat (Dashboard & Graphiques)**
+
+**Binôme & Répartition du travail (Groupe 12) :**
+- **AKAJJAJ TAHA** : Architecture et orchestration du workflow `n8n` (Webhooks, validation déterministe, IA Groq + double fallback OpenRouter), intégration Google Sheets (`Suivi_Factures_IA`) et registre des credentials/variables.
+- **MOHAMED RAYAN SOULEIMANI** : Développement du Dashboard Streamlit (`app.py`, conversion PDF→PNG, graphiques Plotly, jauge budget, HITL), tests des scénarios (nominal, doublon, erreur), test de transférabilité et support de présentation.
 
 ![Schéma d'architecture](./architecture-schema.png)
 
