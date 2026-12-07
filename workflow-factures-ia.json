@@ -1,0 +1,1067 @@
+{
+  "name": "Automatisation Factures IA (Streamlit -> Groq + OpenRouter x2 -> HITL -> Google Sheets)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## 1. DÉCLENCHEUR WEBHOOK (STREAMLIT) & VALIDATION\nRéception de l'image Base64 depuis le Dashboard Streamlit (`POST /webhook/facture-analyse`).\nVérification déterministe : format (JPG/PNG/WEBP) et taille (< 10 Mo) avant tout appel IA.",
+        "height": 180,
+        "width": 560,
+        "color": 4
+      },
+      "id": "note-1",
+      "name": "Note - Déclencheur",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1120,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 2. IA GÉNÉRATIVE & FALLBACK MULTI-NIVEAU (3 CLÉS)\n1. Groq (`Llama 4 Scout Vision`)\n2. Fallback 1 : OpenRouter Clé #1 (`openrouter/free`)\n3. Fallback 2 : OpenRouter Clé #2 / Secours (`openrouter/free`)\nEnsuite, du code déterministe vérifie HT + TVA = TTC et génère un hash.",
+        "height": 180,
+        "width": 660,
+        "color": 5
+      },
+      "id": "note-2",
+      "name": "Note - IA & Fallback",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -320,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 3. GOOGLE SHEETS, HITL & RÉPONSE DASHBOARD\nContrôle doublon dans Google Sheets.\nSi TTC >= 500, confiance < 80% ou écart calcul -> renvoie `hitl_required` à Streamlit pour approbation humaine (`POST /webhook/facture-valider`).\nSinon -> enregistrement direct `Validé Auto` dans Google Sheets.",
+        "height": 180,
+        "width": 860,
+        "color": 6
+      },
+      "id": "note-3",
+      "name": "Note - HITL & Google Sheets",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        520,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 4. ENDPOINTS COMPLÉMENTAIRES STREAMLIT\n• `POST /webhook/facture-valider` : enregistre la facture approuvée en HITL dans Google Sheets.\n• `GET /webhook/factures-liste` : lit toutes les lignes de Google Sheets pour alimenter les graphiques du Dashboard.",
+        "height": 160,
+        "width": 760,
+        "color": 3
+      },
+      "id": "note-4",
+      "name": "Note - Endpoints Dashboard",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1120,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "facture-analyse",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "node-webhook-analyse",
+      "name": "Webhook - Dépôt Facture",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1100,
+        0
+      ],
+      "webhookId": "facture-analyse-hook"
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.item.json;\nconst body = raw.body || raw;\nconst base64Data = String(body.base64Data || '').trim();\nconst mimeType = String(body.mimeType || 'application/octet-stream').trim();\nconst fileName = String(body.fileName || 'facture.jpg').trim();\nconst senderName = String(body.senderName || 'Dashboard').trim();\n\nif (!base64Data) {\n  return [{\n    json: {\n      isValidFile: false,\n      errorReason: 'Aucune image reçue dans la requête.',\n      senderName,\n      fileName\n    }\n  }];\n}\n\nconst allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];\nif (!allowedTypes.includes(mimeType)) {\n  return [{\n    json: {\n      isValidFile: false,\n      errorReason: `Type de fichier non supporté (${mimeType}). Formats acceptés : JPG, PNG, WEBP.`,\n      senderName,\n      fileName,\n      mimeType\n    }\n  }];\n}\n\nconst approxBytes = Number(body.fileSizeBytes || Math.floor(base64Data.length * 0.75));\nconst fileSizeKB = Math.round(approxBytes / 1024);\nconst maxSizeBytes = 10 * 1024 * 1024;\n\nif (approxBytes > maxSizeBytes) {\n  return [{\n    json: {\n      isValidFile: false,\n      errorReason: `Fichier trop volumineux (${fileSizeKB} Ko). Maximum autorisé : 10 Mo.`,\n      senderName,\n      fileName,\n      mimeType,\n      fileSizeKB\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    isValidFile: true,\n    errorReason: '',\n    senderName,\n    fileName,\n    mimeType,\n    fileSizeKB,\n    base64Data\n  }\n}];"
+      },
+      "id": "node-validate-file",
+      "name": "1. Validation Fichier (Déterministe)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -860,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-valid-file",
+              "leftValue": "={{ $json.isValidFile }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-if-valid-file",
+      "name": "Fichier Valide ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -620,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'invalid_file', message: $json.errorReason }) }}",
+        "options": {}
+      },
+      "id": "node-resp-invalid",
+      "name": "Réponse - Format Invalide",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -380,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const base64Data = $json.base64Data;\nconst mimeType = $json.mimeType;\n\nconst prompt = `Tu es un assistant comptable expert en extraction de factures et reçus.\nAnalyse l'image fournie et réponds UNIQUEMENT par un objet JSON valide (sans texte autour, sans balises markdown) respectant exactement ce schéma :\n{\n  \"est_une_facture\": boolean,\n  \"fournisseur\": string,\n  \"numero_facture\": string,\n  \"date_facture\": \"YYYY-MM-DD\",\n  \"categorie\": \"Alimentation\" | \"Transport\" | \"Matériel\" | \"Services\" | \"Logement\" | \"Santé\" | \"Autre\",\n  \"montant_ht\": number,\n  \"montant_tva\": number,\n  \"montant_ttc\": number,\n  \"devise\": \"MAD\" | \"EUR\" | \"USD\",\n  \"confiance\": number,\n  \"notes\": string\n}\n\nRègles strictes :\n1. Indique est_une_facture = false si l'image n'est clairement pas une facture, un ticket de caisse ou un reçu.\n2. Format de date strict : YYYY-MM-DD (utilise la date du jour si absente, en le signalant dans notes).\n3. Si le montant HT ou la TVA ne figure pas explicitement sur un ticket simplifié, mets montant_ht = 0 et montant_tva = 0, mais extrais toujours montant_ttc.\n4. Devise en code ISO à 3 lettres (ex: MAD, EUR, USD).\n5. confiance doit refléter la lisibilité et certitude globale entre 0.0 et 1.0.`;\n\nconst sharedMessages = [\n  {\n    role: 'user',\n    content: [\n      { type: 'text', text: prompt },\n      {\n        type: 'image_url',\n        image_url: {\n          url: `data:${mimeType};base64,${base64Data}`\n        }\n      }\n    ]\n  }\n];\n\nreturn [{\n  json: {\n    senderName: $json.senderName,\n    fileName: $json.fileName,\n    mimeType,\n    fileSizeKB: $json.fileSizeKB,\n    groqPayload: {\n      model: 'meta-llama/llama-4-scout-17b-16e-instruct',\n      temperature: 0.1,\n      response_format: { type: 'json_object' },\n      messages: sharedMessages\n    },\n    openRouterPayload: {\n      model: 'openrouter/free',\n      temperature: 0.1,\n      messages: sharedMessages\n    }\n  }\n}];"
+      },
+      "id": "node-prepare-ai",
+      "name": "2. Préparation Payload IA",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -360,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.groqPayload) }}",
+        "options": {
+          "timeout": 45000
+        }
+      },
+      "id": "node-groq-api",
+      "name": "3. IA Groq Vision - Extraction Facture",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -120,
+        -40
+      ],
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_GROQ_CREDENTIAL_ID",
+          "name": "Groq API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('2. Préparation Payload IA').item.json.openRouterPayload) }}",
+        "options": {
+          "timeout": 45000
+        }
+      },
+      "id": "node-openrouter-fallback-1",
+      "name": "3-bis. Fallback OpenRouter Vision",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -120,
+        180
+      ],
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_OPENROUTER_CREDENTIAL_ID",
+          "name": "OpenRouter API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('2. Préparation Payload IA').item.json.openRouterPayload) }}",
+        "options": {
+          "timeout": 45000
+        }
+      },
+      "id": "node-openrouter-fallback-2",
+      "name": "3-ter. Fallback 2 OpenRouter (Secours)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -120,
+        380
+      ],
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_OPENROUTER_2_CREDENTIAL_ID",
+          "name": "OpenRouter API Key #2 (Secours)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'ai_error', message: 'Groq et OpenRouter (#1/#2) sont temporairement indisponibles.' }) }}",
+        "options": {}
+      },
+      "id": "node-resp-ai-error",
+      "name": "Réponse - Erreur API IA",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        140,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('1. Validation Fichier (Déterministe)').item.json;\nconst rawText = ($json.choices?.[0]?.message?.content || '').replace(/```json\\n?|```/g, '').trim();\nconst modelUsed = String($json.model || 'Groq / OpenRouter Vision');\n\nlet parsed = null;\nlet parsedOk = true;\ntry {\n  parsed = JSON.parse(rawText);\n} catch (e) {\n  parsedOk = false;\n  parsed = {\n    est_une_facture: true,\n    fournisseur: 'Inconnu (Erreur JSON)',\n    numero_facture: 'N/A',\n    date_facture: new Date().toISOString().slice(0, 10),\n    categorie: 'Autre',\n    montant_ht: 0,\n    montant_tva: 0,\n    montant_ttc: 0,\n    devise: 'MAD',\n    confiance: 0,\n    notes: 'Réponse IA non parseable : validation humaine requise.'\n  };\n}\n\nconst isInvoice = Boolean(parsed.est_une_facture);\nconst fournisseur = String(parsed.fournisseur || 'Inconnu').trim();\nconst numeroFacture = String(parsed.numero_facture || 'N/A').trim();\nconst rawDate = String(parsed.date_facture || '').trim();\nconst dateMatch = rawDate.match(/^\\d{4}-\\d{2}-\\d{2}$/);\nconst dateFacture = dateMatch ? rawDate : new Date().toISOString().slice(0, 10);\n\nconst ht = Number(parsed.montant_ht || 0);\nconst tva = Number(parsed.montant_tva || 0);\nconst ttc = Number(parsed.montant_ttc || 0);\nconst devise = String(parsed.devise || 'MAD').toUpperCase().slice(0, 3);\nconst confiance = Number(parsed.confiance ?? 0);\nconst categorie = String(parsed.categorie || 'Autre');\n\nconst ecartCalcul = (ht > 0 && ttc > 0) ? Math.abs((ht + tva) - ttc) : 0;\nconst anomalieCalcul = ecartCalcul > 0.5;\n\nconst slug = fournisseur.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20) || 'inconnu';\nconst invoiceHash = `${slug}_${dateFacture}_${ttc.toFixed(2)}`;\n\nconst SEUIL_MONTANT = 500;\nconst hitlReasons = [];\nif (!parsedOk) hitlReasons.push('Erreur de parsing JSON IA');\nif (ttc >= SEUIL_MONTANT) hitlReasons.push(`Montant élevé (>= ${SEUIL_MONTANT} ${devise})`);\nif (confiance < 0.8) hitlReasons.push(`Confiance IA faible (${Math.round(confiance * 100)}%)`);\nif (anomalieCalcul) hitlReasons.push(`Écart calcul HT+TVA≠TTC (${ecartCalcul.toFixed(2)})`);\nif (!dateMatch) hitlReasons.push('Date normalisée par défaut');\n\nreturn [{\n  json: {\n    senderName: meta.senderName,\n    fileName: meta.fileName,\n    modelUsed,\n    isInvoice,\n    fournisseur,\n    numero_facture: numeroFacture,\n    date_facture: dateFacture,\n    categorie,\n    montant_ht: Number(ht.toFixed(2)),\n    montant_tva: Number(tva.toFixed(2)),\n    montant_ttc: Number(ttc.toFixed(2)),\n    devise,\n    confiance: Number(confiance.toFixed(2)),\n    notes: String(parsed.notes || ''),\n    anomalie_calcul: anomalieCalcul ? `Oui (écart ${ecartCalcul.toFixed(2)})` : 'Non',\n    invoice_hash: invoiceHash,\n    needsHumanApproval: hitlReasons.length > 0,\n    approvalReason: hitlReasons.join(' | ') || 'Aucune',\n    date_traitement: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "node-business-validation",
+      "name": "4. Validation Métier & Calculs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        140,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-is-invoice",
+              "leftValue": "={{ $json.isInvoice }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-if-is-invoice",
+      "name": "Est une Facture ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'not_invoice', message: 'Le document envoyé ne semble pas être une facture ou un reçu valide.', invoice: $json }) }}",
+        "options": {}
+      },
+      "id": "node-resp-not-invoice",
+      "name": "Réponse - Non Facture",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        620,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Factures",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "Hash",
+              "lookupValue": "={{ $json.invoice_hash }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-sheets-check-duplicate",
+      "name": "5. Vérifier Doublon (Sheets)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        620,
+        -60
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_WITH_GSHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets - Comptabilité"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const invoice = $('4. Validation Métier & Calculs').item.json;\nconst rows = $input.all();\nconst isDuplicate = rows.some(r => r.json && r.json.Hash && r.json.Hash === invoice.invoice_hash);\n\nreturn [{\n  json: {\n    ...invoice,\n    isDuplicate\n  }\n}];"
+      },
+      "id": "node-merge-duplicate",
+      "name": "6. Détection Doublon",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        860,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-duplicate",
+              "leftValue": "={{ $json.isDuplicate }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-if-duplicate",
+      "name": "Doublon Détecté ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1080,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'duplicate', invoice: $json }) }}",
+        "options": {}
+      },
+      "id": "node-resp-duplicate",
+      "name": "Réponse - Doublon",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        -220
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-hitl",
+              "leftValue": "={{ $json.needsHumanApproval }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-if-hitl",
+      "name": "Validation Humaine Requise ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'hitl_required', invoice: $json }) }}",
+        "options": {}
+      },
+      "id": "node-resp-hitl",
+      "name": "7a. HITL -> Réponse Dashboard",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1580,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "assign-status",
+              "name": "statut_validation",
+              "value": "Validé Auto",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "node-set-auto-status",
+      "name": "7b. Statut Validé Auto",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1580,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Factures",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date_Traitement": "={{ $json.date_traitement }}",
+            "Hash": "={{ $json.invoice_hash }}",
+            "Fournisseur": "={{ $json.fournisseur }}",
+            "Date_Facture": "={{ $json.date_facture }}",
+            "Numero_Facture": "={{ $json.numero_facture }}",
+            "Categorie": "={{ $json.categorie }}",
+            "Montant_HT": "={{ $json.montant_ht }}",
+            "Montant_TVA": "={{ $json.montant_tva }}",
+            "Montant_TTC": "={{ $json.montant_ttc }}",
+            "Devise": "={{ $json.devise }}",
+            "Confiance_IA": "={{ $json.confiance }}",
+            "Statut_Validation": "={{ $json.statut_validation }}",
+            "Anomalie_Calcul": "={{ $json.anomalie_calcul }}",
+            "Expediteur": "={{ $json.senderName }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            { "id": "Date_Traitement", "displayName": "Date_Traitement", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "Hash", "displayName": "Hash", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "Fournisseur", "displayName": "Fournisseur", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "Date_Facture", "displayName": "Date_Facture", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "Numero_Facture", "displayName": "Numero_Facture", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "Categorie", "displayName": "Categorie", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "Montant_HT", "displayName": "Montant_HT", "required": false, "defaultMatch": false, "display": true, "type": "number", "canBeUsedToMatch": true },
+            { "id": "Montant_TVA", "displayName": "Montant_TVA", "required": false, "defaultMatch": false, "display": true, "type": "number", "canBeUsedToMatch": true },
+            { "id": "Montant_TTC", "displayName": "Montant_TTC", "required": false, "defaultMatch": false, "display": true, "type": "number", "canBeUsedToMatch": true },
+            { "id": "Devise", "displayName": "Devise", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "Confiance_IA", "displayName": "Confiance_IA", "required": false, "defaultMatch": false, "display": true, "type": "number", "canBeUsedToMatch": true },
+            { "id": "Statut_Validation", "displayName": "Statut_Validation", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "Anomalie_Calcul", "displayName": "Anomalie_Calcul", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "Expediteur", "displayName": "Expediteur", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-sheets-append-auto",
+      "name": "8. Enregistrer Facture (Sheets)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1840,
+        200
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_WITH_GSHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets - Comptabilité"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'saved', invoice: $('7b. Statut Validé Auto').item.json }) }}",
+        "options": {}
+      },
+      "id": "node-resp-saved-auto",
+      "name": "Réponse - Enregistrée Auto",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2100,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "facture-valider",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "node-webhook-hitl",
+      "name": "Webhook - Validation HITL",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1100,
+        740
+      ],
+      "webhookId": "facture-valider-hook"
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.item.json;\nconst d = raw.body || raw;\nreturn [{\n  json: {\n    ...d,\n    statut_validation: d.statut_validation || 'Approuvé (HITL)',\n    date_traitement: d.date_traitement || new Date().toISOString()\n  }\n}];"
+      },
+      "id": "node-prepare-hitl-row",
+      "name": "Préparer Ligne HITL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -840,
+        740
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Factures",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date_Traitement": "={{ $json.date_traitement }}",
+            "Hash": "={{ $json.invoice_hash }}",
+            "Fournisseur": "={{ $json.fournisseur }}",
+            "Date_Facture": "={{ $json.date_facture }}",
+            "Numero_Facture": "={{ $json.numero_facture }}",
+            "Categorie": "={{ $json.categorie }}",
+            "Montant_HT": "={{ $json.montant_ht }}",
+            "Montant_TVA": "={{ $json.montant_tva }}",
+            "Montant_TTC": "={{ $json.montant_ttc }}",
+            "Devise": "={{ $json.devise }}",
+            "Confiance_IA": "={{ $json.confiance }}",
+            "Statut_Validation": "={{ $json.statut_validation }}",
+            "Anomalie_Calcul": "={{ $json.anomalie_calcul }}",
+            "Expediteur": "={{ $json.senderName }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            { "id": "Date_Traitement", "displayName": "Date_Traitement", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "Hash", "displayName": "Hash", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "Fournisseur", "displayName": "Fournisseur", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "Date_Facture", "displayName": "Date_Facture", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "Numero_Facture", "displayName": "Numero_Facture", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "Categorie", "displayName": "Categorie", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "Montant_HT", "displayName": "Montant_HT", "required": false, "defaultMatch": false, "display": true, "type": "number", "canBeUsedToMatch": true },
+            { "id": "Montant_TVA", "displayName": "Montant_TVA", "required": false, "defaultMatch": false, "display": true, "type": "number", "canBeUsedToMatch": true },
+            { "id": "Montant_TTC", "displayName": "Montant_TTC", "required": false, "defaultMatch": false, "display": true, "type": "number", "canBeUsedToMatch": true },
+            { "id": "Devise", "displayName": "Devise", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "Confiance_IA", "displayName": "Confiance_IA", "required": false, "defaultMatch": false, "display": true, "type": "number", "canBeUsedToMatch": true },
+            { "id": "Statut_Validation", "displayName": "Statut_Validation", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "Anomalie_Calcul", "displayName": "Anomalie_Calcul", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "Expediteur", "displayName": "Expediteur", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-sheets-append-hitl",
+      "name": "8b. Enregistrer HITL (Sheets)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        -580,
+        740
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_WITH_GSHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets - Comptabilité"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'saved', invoice: $('Préparer Ligne HITL').item.json }) }}",
+        "options": {}
+      },
+      "id": "node-resp-hitl-saved",
+      "name": "Réponse - HITL Enregistrée",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -320,
+        740
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "factures-liste",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "node-webhook-list",
+      "name": "Webhook - Liste Factures",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1100,
+        960
+      ],
+      "webhookId": "factures-liste-hook"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Factures",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "node-sheets-read-all",
+      "name": "9. Lire Toutes Factures (Sheets)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        -840,
+        960
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_WITH_GSHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets - Comptabilité"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.all()\n  .map(i => i.json)\n  .filter(r => r && r.Fournisseur);\nreturn [{ json: { rows } }];"
+      },
+      "id": "node-format-list",
+      "name": "Formater Liste JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -580,
+        960
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "id": "node-resp-list",
+      "name": "Réponse - Liste Factures",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -320,
+        960
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook - Dépôt Facture": {
+      "main": [
+        [
+          {
+            "node": "1. Validation Fichier (Déterministe)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "1. Validation Fichier (Déterministe)": {
+      "main": [
+        [
+          {
+            "node": "Fichier Valide ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fichier Valide ?": {
+      "main": [
+        [
+          {
+            "node": "2. Préparation Payload IA",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Réponse - Format Invalide",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "2. Préparation Payload IA": {
+      "main": [
+        [
+          {
+            "node": "3. IA Groq Vision - Extraction Facture",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3. IA Groq Vision - Extraction Facture": {
+      "main": [
+        [
+          {
+            "node": "4. Validation Métier & Calculs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "3-bis. Fallback OpenRouter Vision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3-bis. Fallback OpenRouter Vision": {
+      "main": [
+        [
+          {
+            "node": "4. Validation Métier & Calculs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "3-ter. Fallback 2 OpenRouter (Secours)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3-ter. Fallback 2 OpenRouter (Secours)": {
+      "main": [
+        [
+          {
+            "node": "4. Validation Métier & Calculs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Réponse - Erreur API IA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "4. Validation Métier & Calculs": {
+      "main": [
+        [
+          {
+            "node": "Est une Facture ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Est une Facture ?": {
+      "main": [
+        [
+          {
+            "node": "5. Vérifier Doublon (Sheets)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Réponse - Non Facture",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "5. Vérifier Doublon (Sheets)": {
+      "main": [
+        [
+          {
+            "node": "6. Détection Doublon",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "6. Détection Doublon": {
+      "main": [
+        [
+          {
+            "node": "Doublon Détecté ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Doublon Détecté ?": {
+      "main": [
+        [
+          {
+            "node": "Réponse - Doublon",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Validation Humaine Requise ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validation Humaine Requise ?": {
+      "main": [
+        [
+          {
+            "node": "7a. HITL -> Réponse Dashboard",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "7b. Statut Validé Auto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "7b. Statut Validé Auto": {
+      "main": [
+        [
+          {
+            "node": "8. Enregistrer Facture (Sheets)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "8. Enregistrer Facture (Sheets)": {
+      "main": [
+        [
+          {
+            "node": "Réponse - Enregistrée Auto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook - Validation HITL": {
+      "main": [
+        [
+          {
+            "node": "Préparer Ligne HITL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Préparer Ligne HITL": {
+      "main": [
+        [
+          {
+            "node": "8b. Enregistrer HITL (Sheets)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "8b. Enregistrer HITL (Sheets)": {
+      "main": [
+        [
+          {
+            "node": "Réponse - HITL Enregistrée",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook - Liste Factures": {
+      "main": [
+        [
+          {
+            "node": "9. Lire Toutes Factures (Sheets)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "9. Lire Toutes Factures (Sheets)": {
+      "main": [
+        [
+          {
+            "node": "Formater Liste JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formater Liste JSON": {
+      "main": [
+        [
+          {
+            "node": "Réponse - Liste Factures",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "2b3c4d5e-0002-4000-8000-facturesia02",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "GenAI"
+    },
+    {
+      "name": "Streamlit"
+    },
+    {
+      "name": "Comptabilité"
+    }
+  ]
+}

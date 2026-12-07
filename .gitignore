@@ -1,0 +1,7 @@
+.env
+factures_cache.csv
+archives_factures/
+__pycache__/
+*.pyc
+.venv/
+~$*.docx
