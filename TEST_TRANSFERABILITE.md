@@ -6,7 +6,7 @@ Ce document vous permet de mener le test en conditions réelles avec un(e) camar
 
 ---
 
-## 1. Dossier à partager à votre ami(e)
+## 1. Dossier à partager
 
 Envoyez uniquement ces 5 fichiers (par WhatsApp, Drive ou GitHub) **sans lui donner d'explications verbales** :
 1. `README.md`
